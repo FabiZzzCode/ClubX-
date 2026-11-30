@@ -10,6 +10,33 @@ import {
   FaSignOutAlt, FaPlus, FaCrown, FaTimes, FaTrash, FaEdit,
 } from "react-icons/fa";
 
+const emptyClubForm = () => ({
+  name: "", short: "", category: "", description: "", tagline: "",
+  image: "", executive: "", members: 0, featured: false,
+  infoText: "", statsText: "",
+  aboutHistory: "", aboutMission: "", aboutVision: "", aboutActivities: "", contactText: "",
+  benefitsText: "", achievementsText: "",
+  whoCanJoin: "", eligibility: "", joining: "", conditions: "",
+  executivesText: "", membershipFee: "", membershipPeriod: "",
+});
+
+function splitLines(value = "") {
+  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function parseRows(value, columns) {
+  return splitLines(value).map((line) => {
+    const values = line.split("|").map((part) => part.trim());
+    return Object.fromEntries(columns.map((column, index) => [column, values[index] || ""]));
+  });
+}
+
+function formatRows(rows = [], columns) {
+  return (Array.isArray(rows) ? rows : [])
+    .map((row) => columns.map((column) => row[column] || "").join(" | "))
+    .join("\n");
+}
+
 function AdminDashboard() {
   const [user] = useState(() => {
     const stored = localStorage.getItem("clubx_user");
@@ -22,10 +49,7 @@ function AdminDashboard() {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingClub, setEditingClub] = useState(null);
-  const [newClub, setNewClub] = useState({
-    name: "", short: "", category: "", description: "", tagline: "",
-    image: "", executive: "", members: 0, featured: false,
-  });
+  const [newClub, setNewClub] = useState(emptyClubForm);
   const [executiveForm, setExecutiveForm] = useState({
     clubId: "", name: "", email: "", password: "", position: "",
   });
@@ -104,13 +128,59 @@ function AdminDashboard() {
     if (!newClub.category.trim()) { setError("Category is required."); return; }
 
     try {
+      const info = parseRows(newClub.infoText, ["label", "value", "href"])
+        .filter((item) => item.label && item.value);
+      const stats = parseRows(newClub.statsText, ["label", "value"])
+        .filter((item) => item.label && item.value);
+      const benefits = parseRows(newClub.benefitsText, ["title", "desc"])
+        .filter((item) => item.title);
+      const achievements = parseRows(newClub.achievementsText, ["title", "year", "desc"])
+        .filter((item) => item.title);
+      const contact = parseRows(newClub.contactText, ["label", "value", "href"])
+        .filter((item) => item.label && item.value);
+      const executives = parseRows(newClub.executivesText, ["name", "position", "department", "batch", "email"])
+        .filter((item) => item.name && item.position);
+      const membershipFee = newClub.membershipFee === "" ? undefined : Number(newClub.membershipFee);
+      const clubPayload = {
+        name: newClub.name.trim(),
+        short: newClub.short.trim(),
+        category: newClub.category.trim(),
+        description: newClub.description.trim(),
+        tagline: newClub.tagline.trim(),
+        image: newClub.image,
+        executive: newClub.executive.trim(),
+        members: Number(newClub.members) || 0,
+        featured: newClub.featured,
+        info,
+        stats,
+        about: {
+          history: newClub.aboutHistory.trim(),
+          mission: newClub.aboutMission.trim(),
+          vision: newClub.aboutVision.trim(),
+          activities: splitLines(newClub.aboutActivities),
+          contact,
+        },
+        benefits,
+        achievements,
+        requirements: {
+          who: splitLines(newClub.whoCanJoin),
+          eligibility: splitLines(newClub.eligibility),
+          joining: splitLines(newClub.joining),
+          conditions: splitLines(newClub.conditions),
+        },
+        executives,
+        membership: {
+          ...(membershipFee === undefined ? {} : { fee: membershipFee }),
+          ...(newClub.membershipPeriod.trim() ? { period: newClub.membershipPeriod.trim() } : {}),
+        },
+      };
       const res = await fetch(apiUrl(editingClub ? `clubs/${editingClub._id}` : "clubs"), {
         method: editingClub ? "PUT" : "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${localStorage.getItem("clubx_token") || ""}`,
         },
-        body: JSON.stringify({ ...newClub, short: newClub.short.trim(), members: Number(newClub.members) || 0 })
+        body: JSON.stringify(clubPayload)
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to create club.");
@@ -119,10 +189,7 @@ function AdminDashboard() {
         ? current.map((club) => club._id === data._id ? { ...club, ...data } : club)
         : [data, ...current]);
       if (!editingClub) setStats((current) => ({ ...current, clubs: current.clubs + 1 }));
-      setNewClub({
-        name: "", short: "", category: "", description: "", tagline: "",
-        image: "", executive: "", members: 0, featured: false,
-      });
+      setNewClub(emptyClubForm());
       setShowCreateModal(false);
       setEditingClub(null);
       flashSuccess(editingClub ? "Club updated successfully." : "Club created successfully in Database!");
@@ -143,6 +210,22 @@ function AdminDashboard() {
       executive: club.executive || "",
       members: club.members || 0,
       featured: Boolean(club.featured),
+      infoText: formatRows(club.info, ["label", "value", "href"]),
+      statsText: formatRows(club.stats, ["label", "value"]),
+      aboutHistory: club.about?.history || "",
+      aboutMission: club.about?.mission || "",
+      aboutVision: club.about?.vision || "",
+      aboutActivities: (club.about?.activities || []).join("\n"),
+      contactText: formatRows(club.about?.contact, ["label", "value", "href"]),
+      benefitsText: formatRows(club.benefits, ["title", "desc"]),
+      achievementsText: formatRows(club.achievements, ["title", "year", "desc"]),
+      whoCanJoin: (club.requirements?.who || []).join("\n"),
+      eligibility: (club.requirements?.eligibility || []).join("\n"),
+      joining: (club.requirements?.joining || []).join("\n"),
+      conditions: (club.requirements?.conditions || []).join("\n"),
+      executivesText: formatRows(club.executives, ["name", "position", "department", "batch", "email"]),
+      membershipFee: club.membership?.fee ?? "",
+      membershipPeriod: club.membership?.period || "",
     });
     setError("");
     setUploadError("");
@@ -373,6 +456,89 @@ function AdminDashboard() {
                 <span>Feature this club on the home page</span>
                 <input type="checkbox" name="featured" checked={newClub.featured} onChange={handleChange} />
               </label>
+              <details className="club-form-section">
+                <summary>Overview details</summary>
+                <p>These details appear in the Club information and statistics sections.</p>
+                <div className="modal__field">
+                  <label htmlFor="club-info">Club information (one row per line: label | value | link)</label>
+                  <textarea id="club-info" name="infoText" value={newClub.infoText} onChange={handleChange} rows={3} placeholder={"Founded | 2018\nMeeting day | Thursday"} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-stats">Statistics (one row per line: label | value)</label>
+                  <textarea id="club-stats" name="statsText" value={newClub.statsText} onChange={handleChange} rows={3} placeholder={"Projects | 12\nAwards | 5"} />
+                </div>
+              </details>
+              <details className="club-form-section">
+                <summary>About, mission, and contact</summary>
+                <div className="modal__field">
+                  <label htmlFor="club-history">History</label>
+                  <textarea id="club-history" name="aboutHistory" value={newClub.aboutHistory} onChange={handleChange} rows={3} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-mission">Mission</label>
+                  <textarea id="club-mission" name="aboutMission" value={newClub.aboutMission} onChange={handleChange} rows={2} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-vision">Vision</label>
+                  <textarea id="club-vision" name="aboutVision" value={newClub.aboutVision} onChange={handleChange} rows={2} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-activities">Activities (one per line)</label>
+                  <textarea id="club-activities" name="aboutActivities" value={newClub.aboutActivities} onChange={handleChange} rows={3} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-contact">Contact (one row per line: label | value | link)</label>
+                  <textarea id="club-contact" name="contactText" value={newClub.contactText} onChange={handleChange} rows={3} placeholder={"Email | club@example.com | mailto:club@example.com"} />
+                </div>
+              </details>
+              <details className="club-form-section">
+                <summary>Benefits and achievements</summary>
+                <div className="modal__field">
+                  <label htmlFor="club-benefits">Benefits (one row per line: title | description)</label>
+                  <textarea id="club-benefits" name="benefitsText" value={newClub.benefitsText} onChange={handleChange} rows={4} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-achievements">Achievements (one row per line: title | year | description)</label>
+                  <textarea id="club-achievements" name="achievementsText" value={newClub.achievementsText} onChange={handleChange} rows={4} />
+                </div>
+              </details>
+              <details className="club-form-section">
+                <summary>Membership requirements</summary>
+                <div className="modal__field">
+                  <label htmlFor="club-who">Who can join (one per line)</label>
+                  <textarea id="club-who" name="whoCanJoin" value={newClub.whoCanJoin} onChange={handleChange} rows={2} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-eligibility">Eligibility (one per line)</label>
+                  <textarea id="club-eligibility" name="eligibility" value={newClub.eligibility} onChange={handleChange} rows={2} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-joining">How to join (one step per line)</label>
+                  <textarea id="club-joining" name="joining" value={newClub.joining} onChange={handleChange} rows={3} />
+                </div>
+                <div className="modal__field">
+                  <label htmlFor="club-conditions">Conditions (one per line)</label>
+                  <textarea id="club-conditions" name="conditions" value={newClub.conditions} onChange={handleChange} rows={2} />
+                </div>
+                <div className="modal__row">
+                  <div className="modal__field">
+                    <label htmlFor="club-membership-fee">Membership fee (৳)</label>
+                    <input id="club-membership-fee" type="number" min="0" name="membershipFee" value={newClub.membershipFee} onChange={handleChange} />
+                  </div>
+                  <div className="modal__field">
+                    <label htmlFor="club-membership-period">Fee period</label>
+                    <input id="club-membership-period" name="membershipPeriod" value={newClub.membershipPeriod} onChange={handleChange} placeholder="semester, year..." />
+                  </div>
+                </div>
+              </details>
+              <details className="club-form-section">
+                <summary>Published executive profiles</summary>
+                <p>One row per profile: name | position | department | batch | email. Login accounts can be assigned separately.</p>
+                <div className="modal__field">
+                  <label htmlFor="club-executives">Executive profiles</label>
+                  <textarea id="club-executives" name="executivesText" value={newClub.executivesText} onChange={handleChange} rows={4} />
+                </div>
+              </details>
               {(error || uploadError) && <p className="modal__error">{error || uploadError}</p>}
               <div className="modal__actions">
                 <button type="button" className="btn-ghost" onClick={closeClubModal}>Cancel</button>
