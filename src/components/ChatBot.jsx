@@ -15,6 +15,24 @@ const greeting = {
   executive: "Choose a club and message its executive team. Sign in as a student to start a conversation.",
 };
 
+const DEFAULT_CHAT_SIZE = { width: 380, height: 620 };
+
+function getSavedChatSize() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("clubx_chat_size") || "null");
+    return {
+      width: Number.isFinite(saved?.width) ? Math.min(720, Math.max(300, saved.width)) : DEFAULT_CHAT_SIZE.width,
+      height: Number.isFinite(saved?.height) ? Math.min(900, Math.max(400, saved.height)) : DEFAULT_CHAT_SIZE.height,
+    };
+  } catch {
+    return DEFAULT_CHAT_SIZE;
+  }
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
 function messageTime(date) {
   return date ? new Date(date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 }
@@ -28,9 +46,10 @@ function getStoredUser() {
 }
 
 function mapMessages(thread, user) {
+  const studentId = user?.id || user?._id;
   return (thread?.messages || []).map((message) => ({
     id: message._id || `${message.senderId}-${message.createdAt}`,
-    from: message.senderRole === "student" && message.senderId === user?.id ? "user" : "bot",
+    from: message.senderRole === "student" && message.senderId === studentId ? "user" : "bot",
     name: message.senderName,
     text: message.text,
     time: messageTime(message.createdAt),
@@ -39,6 +58,9 @@ function mapMessages(thread, user) {
 
 export default function ChatBot() {
   const [open, setOpen] = useState(false);
+  const [chatSize, setChatSize] = useState(getSavedChatSize);
+  const chatSizeRef = useRef(chatSize);
+  const resizeStartRef = useRef(null);
   const [mode, setMode] = useState("help");
   const [selectedClub, setSelectedClub] = useState("");
   const [clubs, setClubs] = useState([]);
@@ -85,7 +107,12 @@ export default function ChatBot() {
         if (currentThread) {
           activeThreadRef.current = currentThread;
           setActiveThread(currentThread);
-          if (currentThread.updatedAt !== selectedThread.updatedAt) {
+          const currentMessages = currentThread.messages || [];
+          const selectedMessages = selectedThread.messages || [];
+          if (
+            currentMessages.length !== selectedMessages.length ||
+            currentMessages.at(-1)?._id !== selectedMessages.at(-1)?._id
+          ) {
             setMessages(mapMessages(currentThread, user));
           }
         } else {
@@ -206,6 +233,42 @@ export default function ChatBot() {
     }
   };
 
+  const startResize = (event) => {
+    event.preventDefault();
+    const bounds = event.currentTarget.closest(".chat-window").getBoundingClientRect();
+    resizeStartRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      width: bounds.width,
+      height: bounds.height,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const resizeChat = (event) => {
+    const start = resizeStartRef.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    const maxWidth = Math.max(240, Math.min(720, window.innerWidth - 32));
+    const maxHeight = Math.max(280, Math.min(900, window.innerHeight - 112));
+    const nextSize = {
+      width: clamp(start.width - (event.clientX - start.x), Math.min(300, maxWidth), maxWidth),
+      height: clamp(start.height - (event.clientY - start.y), Math.min(400, maxHeight), maxHeight),
+    };
+    chatSizeRef.current = nextSize;
+    setChatSize(nextSize);
+  };
+
+  const finishResize = (event) => {
+    if (resizeStartRef.current?.pointerId !== event.pointerId) return;
+    resizeStartRef.current = null;
+    try {
+      localStorage.setItem("clubx_chat_size", JSON.stringify(chatSizeRef.current));
+    } catch (storageError) {
+      console.error("Could not save chat window size:", storageError);
+    }
+  };
+
   return (
     <>
       {!open && (
@@ -214,7 +277,10 @@ export default function ChatBot() {
         </button>
       )}
       {open && (
-        <div className="chat-window">
+        <div
+          className="chat-window"
+          style={{ "--chat-width": `${chatSize.width}px`, "--chat-height": `${chatSize.height}px` }}
+        >
           <div className="chat-head">
             <div className="chat-head__left">
               <div className="chat-head__avatar"><FaRobot /></div>
@@ -285,6 +351,16 @@ export default function ChatBot() {
               <FaPaperPlane />
             </button>
           </div>
+          <button
+            type="button"
+            className="chat-resize-handle"
+            aria-label="Resize chat window"
+            title="Drag to resize chat window"
+            onPointerDown={startResize}
+            onPointerMove={resizeChat}
+            onPointerUp={finishResize}
+            onPointerCancel={finishResize}
+          />
         </div>
       )}
     </>

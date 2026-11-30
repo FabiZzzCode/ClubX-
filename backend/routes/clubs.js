@@ -24,7 +24,7 @@ router.get('/admin/list', authenticate, requireRole('admin'), async (_req, res) 
   try {
     const [clubs, executives] = await Promise.all([
       Club.find()
-        .select('name short category tagline description hue featured members executive')
+        .select('name short category description tagline hue featured members executive info stats about benefits achievements requirements membership executives')
         .sort({ createdAt: -1 })
         .lean(),
       User.find({ role: 'executive' }).select('name email position clubId').lean(),
@@ -58,7 +58,7 @@ router.get('/:id', async (req, res) => {
 
 router.put('/:id', authenticate, requireRole('admin'), async (req, res) => {
   try {
-    const allowed = ['name', 'short', 'category', 'description', 'tagline', 'image', 'hue', 'featured', 'info', 'requirements', 'about', 'benefits', 'achievements', 'membership'];
+    const allowed = ['name', 'short', 'category', 'description', 'tagline', 'image', 'hue', 'featured', 'info', 'stats', 'requirements', 'about', 'benefits', 'achievements', 'executives', 'membership'];
     const updates = Object.fromEntries(
       Object.entries(req.body).filter(([key, value]) =>
         allowed.includes(key) && !(key === 'image' && value === '')

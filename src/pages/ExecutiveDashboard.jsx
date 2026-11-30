@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
@@ -7,7 +7,7 @@ import SupportInbox from "../components/SupportInbox";
 import { optimizeImageUpload } from "../lib/imageUpload";
 import {
   FaUsers, FaCalendarAlt, FaSignOutAlt, FaBullhorn,
-  FaPlus, FaQrcode, FaCheck, FaTimes, FaTrash,
+  FaPlus, FaQrcode, FaCheck, FaTimes, FaTrash, FaCamera,
 } from "react-icons/fa";
 
 function ExecutiveDashboard() {
@@ -25,6 +25,12 @@ function ExecutiveDashboard() {
   const [ticketId, setTicketId] = useState("");
   const [scanMessage, setScanMessage] = useState("");
   const [scanError, setScanError] = useState("");
+  const [attendanceRecords, setAttendanceRecords] = useState([]);
+  const [attendanceEventId, setAttendanceEventId] = useState("");
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const attendanceEventIdRef = useRef("");
+  const attendanceUpdateVersionRef = useRef(0);
+  const scannerLifecycleRef = useRef(Promise.resolve());
 
   const [showEventModal, setShowEventModal] = useState(false);
   const [showAnnouncementModal, setShowAnnouncementModal] = useState(false);
@@ -90,6 +96,34 @@ function ExecutiveDashboard() {
     };
     loadData();
   }, [navigate, user]);
+
+  useEffect(() => {
+    if (!scanEventId) return undefined;
+    let active = true;
+    const requestVersion = attendanceUpdateVersionRef.current;
+    fetch(apiUrl(`attendance?eventId=${encodeURIComponent(scanEventId)}`), {
+      headers: { Authorization: `Bearer ${localStorage.getItem("clubx_token") || ""}` },
+    })
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Could not load event attendance.");
+        if (!Array.isArray(data)) throw new Error("Attendance API returned an invalid response.");
+        if (active && requestVersion === attendanceUpdateVersionRef.current) {
+          attendanceEventIdRef.current = scanEventId;
+          setAttendanceRecords(data);
+          setAttendanceEventId(scanEventId);
+        }
+      })
+      .catch((loadError) => {
+        if (active && requestVersion === attendanceUpdateVersionRef.current) {
+          attendanceEventIdRef.current = scanEventId;
+          setAttendanceRecords([]);
+          setAttendanceEventId(scanEventId);
+          setScanError(loadError.message || "Could not load event attendance.");
+        }
+      });
+    return () => { active = false; };
+  }, [scanEventId]);
 
   const handleLogout = () => {
     localStorage.removeItem("clubx_user");
@@ -209,24 +243,96 @@ function ExecutiveDashboard() {
     }
   };
 
-  const handleAttendanceScan = async (e) => {
-    e.preventDefault();
+  const recordAttendance = useCallback(async (scannedTicketId) => {
+    if (!scanEventId || !scannedTicketId?.trim()) return;
     setScanMessage("");
     setScanError("");
     try {
       const res = await fetch(apiUrl("attendance/scan"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ eventId: scanEventId, ticketId: ticketId.trim() }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("clubx_token") || ""}`,
+        },
+        body: JSON.stringify({ eventId: scanEventId, ticketId: scannedTicketId.trim() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || data.error || "Ticket could not be verified.");
       setScanMessage(`Attendance recorded for ${data.studentName}.`);
+      const hasCurrentEventRecords = attendanceEventIdRef.current === scanEventId;
+      attendanceUpdateVersionRef.current += 1;
+      attendanceEventIdRef.current = scanEventId;
+      setAttendanceEventId(scanEventId);
+      setAttendanceRecords((current) => [
+        data,
+        ...(hasCurrentEventRecords ? current.filter((record) => record._id !== data._id) : []),
+      ]);
       setTicketId("");
     } catch (err) {
       setScanError(err.message || "Could not verify ticket.");
     }
+  }, [scanEventId]);
+
+  const handleAttendanceScan = (event) => {
+    event.preventDefault();
+    recordAttendance(ticketId);
   };
+
+  useEffect(() => {
+    if (!scannerOpen) return undefined;
+    let cancelled = false;
+    let handled = false;
+    let scanner;
+    let stopPromise;
+    const stopScanner = () => {
+      if (!scanner) return Promise.resolve();
+      if (!stopPromise) {
+        stopPromise = Promise.resolve().then(async () => {
+          if (scanner.isScanning) await scanner.stop();
+          scanner.clear();
+        });
+      }
+      return stopPromise;
+    };
+    const startPromise = scannerLifecycleRef.current.then(async () => {
+      if (cancelled) return;
+      const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import("html5-qrcode");
+      if (cancelled) return;
+      scanner = new Html5Qrcode("attendance-qr-reader", {
+        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        useBarCodeDetectorIfSupported: false,
+        verbose: false,
+      });
+      await scanner.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 250, height: 250 } },
+        (decodedText) => {
+          if (cancelled || handled) return;
+          handled = true;
+          const scannedTicketId = decodedText.trim();
+          setTicketId(scannedTicketId);
+          setScannerOpen(false);
+          recordAttendance(scannedTicketId);
+        },
+        () => {},
+      );
+    }).catch((cameraError) => {
+      if (!cancelled) {
+        setScanError(cameraError.message || "Could not access the camera. Check camera permission or enter the ticket ID manually.");
+        setScannerOpen(false);
+      }
+    });
+    scannerLifecycleRef.current = startPromise;
+
+    return () => {
+      cancelled = true;
+      scannerLifecycleRef.current = scannerLifecycleRef.current
+        .then(stopScanner)
+        .catch((stopError) => {
+          console.error("Could not stop the QR scanner:", stopError);
+        });
+    };
+  }, [recordAttendance, scannerOpen]);
 
   if (loading || !user) {
     return (
@@ -308,7 +414,11 @@ function ExecutiveDashboard() {
                   <select
                     id="attendance-event"
                     value={scanEventId}
-                    onChange={(e) => setScanEventId(e.target.value)}
+                    onChange={(e) => {
+                      setScanEventId(e.target.value);
+                      setScanMessage("");
+                      setScanError("");
+                    }}
                     required
                   >
                     {events.map((event) => (
@@ -317,21 +427,51 @@ function ExecutiveDashboard() {
                   </select>
                 </div>
                 <div className="modal__field">
-                  <label htmlFor="attendance-ticket">QR ticket ID</label>
+                  <label htmlFor="attendance-ticket">Ticket ID</label>
                   <input
                     id="attendance-ticket"
                     value={ticketId}
                     onChange={(e) => setTicketId(e.target.value)}
-                    placeholder="Scan QR or enter ticket ID"
+                    placeholder="Enter a ticket ID or scan its QR"
                     required
                   />
                 </div>
                 <button className="btn-primary" type="submit" disabled={!events.length}>
                   <FaQrcode /> Verify attendance
                 </button>
+                <button
+                  className="btn-mini"
+                  type="button"
+                  onClick={() => { setScanError(""); setScannerOpen(true); }}
+                  disabled={!scanEventId}
+                >
+                  <FaCamera /> Scan QR with camera
+                </button>
               </form>
+              {scannerOpen && (
+                <div className="attendance-scanner">
+                  <div id="attendance-qr-reader" />
+                  <p>Point the camera at the event ticket QR code.</p>
+                  <button type="button" className="btn-mini" onClick={() => setScannerOpen(false)}>Stop camera</button>
+                </div>
+              )}
               {scanMessage && <p role="status">{scanMessage}</p>}
               {scanError && <p role="alert">{scanError}</p>}
+              <h3>Attendance list · {events.find((event) => event._id === scanEventId)?.title || "Select an event"}</h3>
+              {!scanEventId ? <p className="ldg-empty">Create or select an event to view attendance.</p> : attendanceEventId !== scanEventId ? <p className="ldg-empty">Loading attendance…</p> : attendanceRecords.length ? (
+                <ul className="ldg-rows">
+                  {attendanceRecords.map((record) => (
+                    <li key={record._id}>
+                      <span className="ldg-mark"><FaCheck /></span>
+                      <div className="ldg-row-body">
+                        <strong>{record.studentName}</strong>
+                        <small>{record.studentId} · {record.ticketId}</small>
+                      </div>
+                      <span className="ldg-row-meta">{new Date(record.timestamp).toLocaleString()}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="ldg-empty">No attendance recorded for this event yet.</p>}
             </section>
 
             <section>
